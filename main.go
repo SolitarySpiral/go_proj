@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"go_proj/gotoken"
 	"go_proj/vk"
 	"os"
 	"path/filepath"
@@ -28,7 +29,9 @@ func main() {
 		}
 	}()
 
-	client := vk.NewClient(vk.Token)
+	vkconf := gotoken.NewVKTokenGetter()
+	vkconf.LoadConfig()
+	client := vk.NewClient(vkconf.Config["token"])
 
 	phototasks := make(chan vk.PhotoTask, vk.ChanelSize)
 	videotasks := make(chan vk.PhotoTask, vk.ChanelSize)

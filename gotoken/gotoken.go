@@ -1,4 +1,4 @@
-package main
+package gotoken
 
 import (
 	"encoding/json"
@@ -30,13 +30,13 @@ type VKTokenGetter struct {
 func NewVKTokenGetter() *VKTokenGetter {
 	return &VKTokenGetter{
 		Session:    &http.Client{},
-		ConfigFile: "config.json",
+		ConfigFile: "./gotoken/config.json",
 		Config:     make(map[string]string),
 	}
 }
 
 // loadConfig загружает конфиг из файла
-func (v *VKTokenGetter) loadConfig() {
+func (v *VKTokenGetter) LoadConfig() {
 	data, err := os.ReadFile(v.ConfigFile)
 	if err != nil {
 		return // файла нет — ок
@@ -103,7 +103,7 @@ func (v *VKTokenGetter) auth(login, password string, twoFA bool, code string) (*
 
 // GetToken возвращает токен (основная логика)
 func (v *VKTokenGetter) GetToken() string {
-	v.loadConfig()
+	v.LoadConfig()
 
 	login := v.loadSecret("login", "Введите логин: ")
 	password := v.loadSecret("password", "Введите пароль: ")
