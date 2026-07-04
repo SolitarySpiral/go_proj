@@ -24,7 +24,7 @@ func main() {
 			completed := atomic.LoadInt64(&stats.Completed)
 			active := atomic.LoadInt64(&stats.Active)
 			failed := atomic.LoadInt64(&stats.Failed)
-			fmt.Fprintf(os.Stderr, "\rСоздано: %d, Скачано: %d, Ошибка: %d, Активно: %d, Осталось: %d",
+			fmt.Fprintf(os.Stderr, "\rСоздано: %d, Скачано: %d, Ошибка: %d, Активно: %d, Осталось: %d ",
 				created, completed, failed, active, created-completed-failed)
 		}
 	}()
@@ -83,7 +83,7 @@ func main() {
 				params := vk.WallGetParams{
 					Domain: ownerId,
 				}
-				err := fetchWall(client, params, phototasks, videotasks, &stats)
+				err := fetchWall(client, params, phototasks, videotasks, &stats, flags)
 				if err != nil {
 					fmt.Printf("Ошибка  %s\n", err)
 				}
@@ -97,6 +97,7 @@ func main() {
 					fmt.Printf("Ошибка  %s\n", err)
 				}
 			}
+			fmt.Printf("\nЗавершили сбор   %s\n", ownerId)
 		}
 		close(phototasks)
 		close(videotasks)
@@ -105,6 +106,7 @@ func main() {
 	vk.StartDownloaders(phototasks, videotasks, &stats)
 
 	wg.Wait() // ждём, пока producer закончит
+	fmt.Println("\nГотово")
 }
 
 func fetchPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- vk.PhotoTask, stats *vk.DownloadStats, albumMap map[string]string) error {
@@ -322,7 +324,7 @@ func fetchChatPhotos(client *vk.Client, params vk.MessagesGetHistoryAttachmentsP
 	return nil
 }
 
-func fetchWall(client *vk.Client, params vk.WallGetParams, phototasks chan<- vk.PhotoTask, videotasks chan<- vk.PhotoTask, stats *vk.DownloadStats) error {
+func fetchWall(client *vk.Client, params vk.WallGetParams, phototasks chan<- vk.PhotoTask, videotasks chan<- vk.PhotoTask, stats *vk.DownloadStats, flag *vk.Flags) error {
 	var albumTitle string
 
 	ownerID, err := strconv.Atoi(params.Domain) // Строка в int
@@ -351,7 +353,7 @@ func fetchWall(client *vk.Client, params vk.WallGetParams, phototasks chan<- vk.
 	var videoRateLimiter = time.NewTicker(time.Second / vk.VideoRequestsPerSecond)
 
 	// в цикле:
-
+OUTER_LOOP: // Метка для выхода из всех циклов
 	for {
 		params.Offset = fmt.Sprintf("%d", offset)
 		params.Count = fmt.Sprintf("%d", count)
@@ -362,12 +364,17 @@ func fetchWall(client *vk.Client, params vk.WallGetParams, phototasks chan<- vk.
 		}
 		// Если нет элементов — выходим
 		if len(photos.Response.Items) == 0 {
-			break
+			break OUTER_LOOP
 		}
 
 		//Создает задачи для загрузчика
 
 		for _, item := range photos.Response.Items {
+			// Проверяем дату поста ДО обработки вложений
+			if flag.Date.Unix() > item.Date {
+				break OUTER_LOOP // Выходим из ВСЕХ циклов
+			}
+
 			for _, attachment := range item.Attachments {
 				if attachment.Photo.OrigPhoto.URL != "" {
 					// обработали фото — отправили

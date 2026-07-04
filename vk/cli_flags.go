@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 )
 
 type Flags struct {
@@ -12,6 +13,7 @@ type Flags struct {
 	IsPhotos bool
 	Wall     bool
 	Chanel   bool
+	Date     time.Time
 }
 
 func ParseFlags() *Flags {
@@ -21,6 +23,7 @@ func ParseFlags() *Flags {
 	IsPhotos := flag.Bool("isphotos", false, "собрать и скачать фото из альбомов (true/false)")
 	wall := flag.Bool("wall", false, "собрать и скачать со стены напрямую (true/false)")
 	chanel := flag.Bool("chanel", false, "собрать и скачать вложения чата (true/false)")
+	dateStr := flag.String("date", "2999-01-01", "дата сбора данных (до)")
 
 	// Парсим флаги
 	flag.Parse()
@@ -32,11 +35,19 @@ func ParseFlags() *Flags {
 		os.Exit(1) // Завершаем программу
 	}
 
+	// Парсим дату
+	date, err := time.Parse("2006-01-02", *dateStr)
+	if err != nil {
+		fmt.Printf("Ошибка парсинга даты: %v\n", err)
+		os.Exit(1)
+	}
+
 	return &Flags{
 		OwnerID:  *ownerIDs,
 		IsChat:   *isChat,
 		IsPhotos: *IsPhotos,
 		Wall:     *wall,
 		Chanel:   *chanel,
+		Date:     date,
 	}
 }

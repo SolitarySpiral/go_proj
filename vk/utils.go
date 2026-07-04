@@ -37,7 +37,7 @@ func fileExists(filepath string) bool {
 type PhotoItem struct {
 	ID      string
 	OwnerID string
-	Date    int
+	Date    int64
 	URL     string
 }
 

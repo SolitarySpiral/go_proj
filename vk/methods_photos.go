@@ -31,7 +31,7 @@ type PhotosGetResponse struct {
 				Height int    `json:"height"`
 			} `json:"sizes"`
 			Text         string `json:"text"`
-			Date         int    `json:"date"`
+			Date         int64  `json:"date"`
 			WebViewToken string `json:"web_view_token"`
 			HasTags      bool   `json:"has_tags"`
 		} `json:"items"`

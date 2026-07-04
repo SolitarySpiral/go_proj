@@ -6,7 +6,7 @@ const (
 	AlbumWall    = "wall"
 	AlbumProfile = "profile"
 	//config
-	TkinterUpdTime         = 2
+	TkinterUpdTime         = 1
 	DownloadDir            = "D:/go_img/"
 	ChanelSize             = 50000
 	PhotoWorkers           = 5

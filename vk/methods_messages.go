@@ -17,7 +17,7 @@ type MessagesGetHistoryAttachmentsResponse struct {
 					ID        string `json:"id"`
 					AlbumID   string `json:"album_id"`
 					OwnerID   string `json:"owner_id"`
-					Date      int    `json:"date"`
+					Date      int64  `json:"date"`
 					OrigPhoto struct {
 						Type   string `json:"type"`
 						URL    string `json:"url"`

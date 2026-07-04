@@ -15,18 +15,19 @@ type WallGetResponse struct {
 	Response struct {
 		Count int `json:"count"`
 		Items []struct {
+			Date        int64 `json:"date"`
 			Attachments []struct {
 				Type  string `json:"type"`
 				Video struct {
-					Date    int    `json:"date"`
+					Date    int64  `json:"date"`
 					ID      int    `json:"id"`
 					OwnerID int    `json:"owner_id"`
 					Type    string `json:"type"`
 				} `json:"video"`
 				Photo struct {
-					Date      int `json:"date"`
-					ID        int `json:"id"`
-					OwnerID   int `json:"owner_id"`
+					Date      int64 `json:"date"`
+					ID        int   `json:"id"`
+					OwnerID   int   `json:"owner_id"`
 					OrigPhoto struct {
 						Type   string `json:"type"`
 						URL    string `json:"url"`

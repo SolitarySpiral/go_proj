@@ -23,7 +23,7 @@ type ChanelsGetHistoryResponse struct {
 					ID        string `json:"id"`
 					AlbumID   string `json:"album_id"`
 					OwnerID   string `json:"owner_id"`
-					Date      int    `json:"date"`
+					Date      int64  `json:"date"`
 					OrigPhoto struct {
 						Type   string `json:"type"`
 						URL    string `json:"url"`
@@ -32,7 +32,7 @@ type ChanelsGetHistoryResponse struct {
 					} `json:"orig_photo"`
 				} `json:"photo"`
 				Video struct {
-					Date    int    `json:"date"`
+					Date    int64  `json:"date"`
 					ID      int    `json:"id"`
 					OwnerID int    `json:"owner_id"`
 					Type    string `json:"type"`

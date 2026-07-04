@@ -15,7 +15,7 @@ type VideoGetResponse struct {
 		Items []struct {
 			ID                int    `json:"id"`
 			OwnerID           int    `json:"owner_id"`
-			Date              int    `json:"date"`
+			Date              int64  `json:"date"`
 			Title             string `json:"title"`
 			Player            string `json:"player"`
 			Type              string `json:"type"`
