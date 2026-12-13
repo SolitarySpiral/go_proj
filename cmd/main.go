@@ -2,8 +2,13 @@ package main
 
 import (
 	"fmt"
-	"go_proj/gotoken"
-	"go_proj/vk"
+	"go_proj/services/gotoken"
+	"go_proj/services/vk/api/v2/client"
+	"go_proj/services/vk/api/v2/contract"
+	"go_proj/services/vk/cli"
+	"go_proj/services/vk/conf"
+	"go_proj/services/vk/downloader"
+	"go_proj/services/vk/utils"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,10 +19,10 @@ import (
 )
 
 func main() {
-	flags := vk.ParseFlags()
-	var stats vk.DownloadStats
+	flags := cli.ParseFlags()
+	var stats downloader.DownloadStats
 	go func() {
-		ticker := time.NewTicker(vk.TkinterUpdTime * time.Second)
+		ticker := time.NewTicker(conf.TkinterUpdTime * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
 			created := atomic.LoadInt64(&stats.Created)
@@ -31,10 +36,10 @@ func main() {
 
 	vkconf := gotoken.NewVKTokenGetter()
 	vkconf.LoadConfig()
-	client := vk.NewClient(vkconf.Config["token"])
+	c := client.NewClient(vkconf.Config["token"], vkconf.Config["cookies"])
 
-	phototasks := make(chan vk.PhotoTask, vk.ChanelSize)
-	videotasks := make(chan vk.PhotoTask, vk.ChanelSize)
+	phototasks := make(chan downloader.PhotoTask, conf.ChanelSize)
+	videotasks := make(chan downloader.PhotoTask, conf.ChanelSize)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		ownerIds := strings.SplitSeq(flags.OwnerID, ",")
@@ -42,57 +47,57 @@ func main() {
 
 			//сбор из альбомов
 			if flags.IsPhotos == true {
-				albumMap, err := fetchAlbums(client, ownerId)
+				albumMap, err := fetchAlbums(c, ownerId)
 				if err != nil {
 					fmt.Printf("Ошибка получения альбомов: %v\n", err)
-					return
+				} else {
+					params := contract.RqPhotosGet{
+						OwnerID:    ownerId,
+						AlbumID:    conf.AlbumWall,
+						PhotoSizes: "1",
+					}
+					// fmt.Println("Сбор фото стены")
+					// err = fetchPhotos(client, params, phototasks, &stats, albumMap)
+					// if err != nil {
+					// 	fmt.Printf("Ошибка получения фото стены: %v\n", err)
+					// }
+
+					fmt.Println("Сбор фото сохраненок")
+					params.AlbumID = conf.AlbumSaved
+					err = fetchPhotos(c, params, phototasks, &stats, albumMap)
+					if err != nil {
+						fmt.Printf("Ошибка получения фото сохраненок: %v\n", err)
+					}
+
+					fmt.Println("Сбор фото профиля")
+					params.AlbumID = conf.AlbumProfile
+					err = fetchPhotos(c, params, phototasks, &stats, albumMap)
+					if err != nil {
+						fmt.Printf("Ошибка получения фото профиля: %v\n", err)
+					}
+
+					fmt.Println("Сбор фото всех альбомов")
+					err = fetchAllPhotos(c, params, phototasks, &stats, albumMap)
+					if err != nil {
+						fmt.Printf("Ошибка получения фото альбомов: %v\n", err)
+					}
 				}
-				params := vk.PhotosGetParams{
-					OwnerID:    ownerId,
-					AlbumID:    vk.AlbumWall,
-					PhotoSizes: "1",
-				}
-				fmt.Println("Сбор фото стены")
-				err = fetchPhotos(client, params, phototasks, &stats, albumMap)
-				if err != nil {
-					fmt.Printf("Ошибка получения фото стены: %v\n", err)
-					return
-				}
-				fmt.Println("Сбор фото сохраненок")
-				params.AlbumID = vk.AlbumSaved
-				err = fetchPhotos(client, params, phototasks, &stats, albumMap)
-				if err != nil {
-					fmt.Printf("Ошибка получения фото сохраненок: %v\n", err)
-					return
-				}
-				fmt.Println("Сбор фото профиля")
-				params.AlbumID = vk.AlbumProfile
-				err = fetchPhotos(client, params, phototasks, &stats, albumMap)
-				if err != nil {
-					fmt.Printf("Ошибка получения фото профиля: %v\n", err)
-					return
-				}
-				fmt.Println("Сбор фото всех альбомов")
-				err = fetchAllPhotos(client, params, phototasks, &stats, albumMap)
-				if err != nil {
-					fmt.Printf("Ошибка получения фото альбомов: %v\n", err)
-					return
-				}
+
 			}
 			if flags.Wall == true {
-				params := vk.WallGetParams{
+				params := contract.RqWallGet{
 					Domain: ownerId,
 				}
-				err := fetchWall(client, params, phototasks, videotasks, &stats, flags)
+				err := fetchWall(c, params, phototasks, videotasks, &stats, flags)
 				if err != nil {
-					fmt.Printf("Ошибка  %s\n", err)
+					fmt.Printf("Ошибка fetchWall %s fetchwall:(%v)\n", err.Error(), params)
 				}
 			}
 			if flags.Chanel == true {
-				params := vk.ChanelsGetHistoryParams{
-					ChannelId: ownerId,
+				params := contract.RqChannelsGetHistory{
+					ChannelID: ownerId,
 				}
-				err := fetchChanel(client, params, phototasks, videotasks, &stats)
+				err := fetchChanel(c, params, phototasks, videotasks, &stats)
 				if err != nil {
 					fmt.Printf("Ошибка  %s\n", err)
 				}
@@ -103,13 +108,14 @@ func main() {
 		close(videotasks)
 	})
 
-	vk.StartDownloaders(phototasks, videotasks, &stats)
+	downloader.StartDownloaders(phototasks, videotasks, &stats)
 
 	wg.Wait() // ждём, пока producer закончит
+	defer c.PersistCookies()
 	fmt.Println("\nГотово")
 }
 
-func fetchPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- vk.PhotoTask, stats *vk.DownloadStats, albumMap map[string]string) error {
+func fetchPhotos(client *client.Client, params contract.RqPhotosGet, tasks chan<- downloader.PhotoTask, stats *downloader.DownloadStats, albumMap map[string]string) error {
 	var folderTitle string
 
 	ownerID, err := strconv.Atoi(params.OwnerID) // Строка в int
@@ -119,13 +125,13 @@ func fetchPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- vk.P
 	case err != nil, ownerID == 0:
 		return fmt.Errorf("Некорректный параметр ownerid=%s", params.OwnerID)
 	case ownerID < 0:
-		resp, err := client.GroupsGetById(vk.GroupsGetByIdParams{GroupId: params.OwnerID})
+		resp, err := client.GroupsGetById(contract.RqGroupsGetById{GroupIds: params.OwnerID})
 		if err != nil {
 			return err
 		}
 		folderTitle = params.OwnerID + "_" + resp.Response.Groups[0].Name
 	case ownerID > 0:
-		resp, err := client.UsersGet(vk.UsersGetParams{User_Ids: params.OwnerID})
+		resp, err := client.UsersGet(contract.RqUsersGet{Userids: params.OwnerID})
 		if err != nil {
 			return err
 		}
@@ -133,7 +139,7 @@ func fetchPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- vk.P
 	}
 	offset := 0
 	count := 50
-
+OUTER_LOOP: // Метка для выхода из всех циклов
 	for {
 		params.Offset = fmt.Sprintf("%d", offset)
 		params.Count = fmt.Sprintf("%d", count)
@@ -141,27 +147,31 @@ func fetchPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- vk.P
 		photos, err := client.PhotosGet(params)
 		switch {
 		case err != nil:
-			panic(fmt.Errorf("Ошибка при получении фото: %v", err))
+			if err.Error() == "VK API error 200: Access denied" {
+				fmt.Printf("Ошибка при получении фото: %v", err)
+				break OUTER_LOOP
+			}
 		case photos.Response.Count == 0:
-			return fmt.Errorf("Ошибка при получении фото (count= %d)", photos.Response.Count)
+			fmt.Printf("Ошибка при получении фото (count= %d)", photos.Response.Count)
+			break OUTER_LOOP
 		}
 
 		for _, photo := range photos.Response.Items {
 			if photo.OrigPhoto.URL == "" {
-				fmt.Printf("Ошибка при получении ссылки на фото: %+v\n", photo)
-				stats.AddFailed()
+				fmt.Printf("Ошибка при получении ссылки на фото(Нет orig url): %+v\n", photo)
+				//stats.AddFailed()
 			} else {
 				albumTitle, ok := albumMap[fmt.Sprint(photo.AlbumID)]
 				if !ok || albumTitle == "" {
 					albumTitle = fmt.Sprintf("album_%d", photo.AlbumID)
 				}
-				tasks <- vk.PhotoTask{
+				tasks <- downloader.PhotoTask{
 					URL:        photo.OrigPhoto.URL,
 					AlbumTitle: filepath.Join(folderTitle, albumTitle),
-					Filename: vk.FormatPhotoFilename(vk.PhotoItem{
+					Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 						ID:      fmt.Sprint(photo.ID),
 						OwnerID: fmt.Sprint(photo.OwnerID),
-						Date:    photo.Date,
+						Date:    int64(photo.Date),
 						URL:     photo.OrigPhoto.URL,
 					}),
 				}
@@ -177,8 +187,9 @@ func fetchPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- vk.P
 	return nil
 }
 
-func fetchAllPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- vk.PhotoTask, stats *vk.DownloadStats, albumMap map[string]string) error {
+func fetchAllPhotos(client *client.Client, params contract.RqPhotosGet, tasks chan<- downloader.PhotoTask, stats *downloader.DownloadStats, albumMap map[string]string) error {
 	var folderTitle string
+	var err_msg error
 
 	ownerID, err := strconv.Atoi(params.OwnerID) // Строка в int
 
@@ -187,13 +198,13 @@ func fetchAllPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- v
 	case err != nil, ownerID == 0:
 		return fmt.Errorf("Некорректный параметр ownerid=%s", params.OwnerID)
 	case ownerID < 0:
-		resp, err := client.GroupsGetById(vk.GroupsGetByIdParams{GroupId: params.OwnerID})
+		resp, err := client.GroupsGetById(contract.RqGroupsGetById{GroupIds: params.OwnerID})
 		if err != nil {
 			return err
 		}
 		folderTitle = params.OwnerID + "_" + resp.Response.Groups[0].Name
 	case ownerID > 0:
-		resp, err := client.UsersGet(vk.UsersGetParams{User_Ids: params.OwnerID})
+		resp, err := client.UsersGet(contract.RqUsersGet{Userids: params.OwnerID})
 		if err != nil {
 			return err
 		}
@@ -202,7 +213,7 @@ func fetchAllPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- v
 
 	offset := 0
 	count := 50
-
+OUTER_LOOP: // Метка для выхода из всех циклов
 	for {
 		params.Offset = fmt.Sprintf("%d", offset)
 		params.Count = fmt.Sprintf("%d", count)
@@ -210,27 +221,29 @@ func fetchAllPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- v
 		photos, err := client.PhotosGetAll(params)
 		switch {
 		case err != nil:
-			return fmt.Errorf("Ошибка при получении фото: %v", err)
+			err_msg = fmt.Errorf("Ошибка при получении фото: %v", err)
+			break OUTER_LOOP
 		case photos.Response.Count == 0:
-			return fmt.Errorf("Ошибка при получении фото (count= %d)", photos.Response.Count)
+			err_msg = fmt.Errorf("Ошибка при получении фото (count= %d)", photos.Response.Count)
+			break OUTER_LOOP
 		}
 
 		for _, photo := range photos.Response.Items {
 			if photo.OrigPhoto.URL == "" {
-				fmt.Printf("Ошибка при получении ссылки на фото: %+v\n", photo)
-				stats.AddFailed()
+				fmt.Printf("Ошибка при получении ссылки на фото(Нет orig url): %+v\n", photo)
+				//stats.AddFailed()
 			} else {
 				albumTitle, ok := albumMap[fmt.Sprint(photo.AlbumID)]
 				if !ok || albumTitle == "" {
 					albumTitle = fmt.Sprintf("album_%d", photo.AlbumID)
 				}
-				tasks <- vk.PhotoTask{
+				tasks <- downloader.PhotoTask{
 					URL:        photo.OrigPhoto.URL,
 					AlbumTitle: filepath.Join(folderTitle, albumTitle),
-					Filename: vk.FormatPhotoFilename(vk.PhotoItem{
+					Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 						ID:      fmt.Sprint(photo.ID),
 						OwnerID: fmt.Sprint(photo.OwnerID),
-						Date:    photo.Date,
+						Date:    int64(photo.Date),
 						URL:     photo.OrigPhoto.URL,
 					}),
 				}
@@ -243,11 +256,14 @@ func fetchAllPhotos(client *vk.Client, params vk.PhotosGetParams, tasks chan<- v
 		}
 		offset += count
 	}
+	if err_msg != nil {
+		return err_msg
+	}
 	return nil
 }
 
-func fetchAlbums(client *vk.Client, ownerID string) (map[string]string, error) {
-	params := vk.PhotosGetAlbumsParams{
+func fetchAlbums(client *client.Client, ownerID string) (map[string]string, error) {
+	params := contract.RqPhotosGetAlbums{
 		OwnerID:    ownerID,
 		NeedSystem: "1", // чтобы получить служебные альбомы (wall, saved, profile)
 	}
@@ -263,14 +279,14 @@ func fetchAlbums(client *vk.Client, ownerID string) (map[string]string, error) {
 		}
 	}
 	// Добавляем стандартные, если вдруг не пришли
-	albumMap[vk.AlbumWall] = vk.AlbumWall
-	albumMap[vk.AlbumSaved] = vk.AlbumSaved
-	albumMap[vk.AlbumProfile] = vk.AlbumProfile
+	albumMap[conf.AlbumWall] = conf.AlbumWall
+	albumMap[conf.AlbumSaved] = conf.AlbumSaved
+	albumMap[conf.AlbumProfile] = conf.AlbumProfile
 
 	return albumMap, nil
 }
 
-func fetchChatPhotos(client *vk.Client, params vk.MessagesGetHistoryAttachmentsParams, tasks chan<- vk.PhotoTask, stats *vk.DownloadStats) error {
+func fetchChatPhotos(client *client.Client, params contract.RqMessagesGetHistoryAttachments, tasks chan<- downloader.PhotoTask, stats *downloader.DownloadStats) error {
 	start_from := 0
 	count := 50
 
@@ -301,13 +317,13 @@ func fetchChatPhotos(client *vk.Client, params vk.MessagesGetHistoryAttachmentsP
 
 		//Создает задачи для загрузчика
 		for _, photo := range photos.Response.Items {
-			tasks <- vk.PhotoTask{
+			tasks <- downloader.PhotoTask{
 				URL:        photo.Attachment.Photo.OrigPhoto.URL,
 				AlbumTitle: albumTitle,
-				Filename: vk.FormatPhotoFilename(vk.PhotoItem{
-					ID:      photo.Attachment.Photo.ID,
-					OwnerID: photo.Attachment.Photo.OwnerID,
-					Date:    photo.Attachment.Photo.Date,
+				Filename: utils.FormatPhotoFilename(utils.PhotoItem{
+					ID:      fmt.Sprint(photo.Attachment.Photo.ID),
+					OwnerID: fmt.Sprint(photo.Attachment.Photo.OwnerID),
+					Date:    int64(photo.Attachment.Photo.Date),
 					URL:     photo.Attachment.Photo.OrigPhoto.URL,
 				}),
 			}
@@ -324,7 +340,7 @@ func fetchChatPhotos(client *vk.Client, params vk.MessagesGetHistoryAttachmentsP
 	return nil
 }
 
-func fetchWall(client *vk.Client, params vk.WallGetParams, phototasks chan<- vk.PhotoTask, videotasks chan<- vk.PhotoTask, stats *vk.DownloadStats, flag *vk.Flags) error {
+func fetchWall(client *client.Client, params contract.RqWallGet, phototasks chan<- downloader.PhotoTask, videotasks chan<- downloader.PhotoTask, stats *downloader.DownloadStats, flag *cli.Flags) error {
 	var albumTitle string
 
 	ownerID, err := strconv.Atoi(params.Domain) // Строка в int
@@ -334,65 +350,73 @@ func fetchWall(client *vk.Client, params vk.WallGetParams, phototasks chan<- vk.
 	case err != nil, ownerID == 0:
 		return fmt.Errorf("Некорректный параметр ownerid=%s", params.Domain)
 	case ownerID < 0:
-		resp, err := client.GroupsGetById(vk.GroupsGetByIdParams{GroupId: params.Domain})
+		resp, err := client.GroupsGetById(contract.RqGroupsGetById{GroupIds: params.Domain})
 		if err != nil {
-			return err
+			return fmt.Errorf("Ошибка получения группы ownerid=%s: %s", params.Domain, err.Error())
 		}
 		albumTitle = params.Domain + "_" + resp.Response.Groups[0].Name
+		resp2, err := client.GroupsGetUserAgeConfirmationStatus(contract.RqGroupsGetUserAgeConfirmationStatus{GroupId: params.Domain})
+		if err != nil && resp2.Response.IsAgeConfirmed == false {
+			return fmt.Errorf("Ошибка подтверждения возраста ownerid=%s: %s", params.Domain, err.Error())
+		}
 	case ownerID > 0:
-		resp, err := client.UsersGet(vk.UsersGetParams{User_Ids: params.Domain})
+		resp, err := client.UsersGet(contract.RqUsersGet{Userids: params.Domain})
 		if err != nil {
 			return err
 		}
 		albumTitle = resp.Response[0].LastName + " " + resp.Response[0].FirstName
 	}
-	albumTitle = vk.SanitizeFilename(albumTitle)
+	albumTitle = utils.SanitizeFilename(albumTitle)
 
 	offset := 0
-	count := 100
-	var videoRateLimiter = time.NewTicker(time.Second / vk.VideoRequestsPerSecond)
+	count := 10
+	startFrom := 0
+	var videoRateLimiter = time.NewTicker(time.Second / conf.VideoRequestsPerSecond)
 
 	// в цикле:
 OUTER_LOOP: // Метка для выхода из всех циклов
 	for {
 		params.Offset = fmt.Sprintf("%d", offset)
 		params.Count = fmt.Sprintf("%d", count)
+		params.StartFrom = startFrom
 
-		photos, err := client.WallGet(params)
+		resp, err := client.WallGet(params)
 		if err != nil {
 			return fmt.Errorf("Ошибка получения постов стены: %v", err)
 		}
 		// Если нет элементов — выходим
-		if len(photos.Response.Items) == 0 {
+		if len(resp.Response.Items) == 0 {
 			break OUTER_LOOP
 		}
 
 		//Создает задачи для загрузчика
 
-		for _, item := range photos.Response.Items {
+		for _, item := range resp.Response.Items {
 			// Проверяем дату поста ДО обработки вложений
-			if flag.Date.Unix() > item.Date {
+			if flag.Date.Unix() > int64(item.Date) {
 				break OUTER_LOOP // Выходим из ВСЕХ циклов
 			}
 
 			for _, attachment := range item.Attachments {
 				if attachment.Photo.OrigPhoto.URL != "" {
 					// обработали фото — отправили
-					phototasks <- vk.PhotoTask{
+					//best := utils.BestPhotoURL(attachment.Photo)
+					phototasks <- downloader.PhotoTask{
 						URL:        attachment.Photo.OrigPhoto.URL,
 						AlbumTitle: albumTitle,
 						ItemType:   attachment.Type,
-						Filename: vk.FormatPhotoFilename(vk.PhotoItem{
+						Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 							ID:      fmt.Sprint(attachment.Photo.ID),
 							OwnerID: fmt.Sprint(attachment.Photo.OwnerID),
-							Date:    attachment.Photo.Date,
+							Date:    int64(attachment.Photo.Date),
 							URL:     attachment.Photo.OrigPhoto.URL,
 						}),
+						Client: client.Http,
 					}
 					stats.AddCreated()
 				} else if attachment.Video.OwnerID != 0 && attachment.Video.ID != 0 {
 					<-videoRateLimiter.C
-					videoURL, err := client.GetURLVideo(vk.GetURLVideoParams{
+					videoURL, err := client.GetURLVideo(contract.GetURLVideoParams{
 						Attachmenttype: attachment.Type,
 						Ownerid:        fmt.Sprint(attachment.Video.OwnerID),
 						Videoid:        fmt.Sprint(attachment.Video.ID),
@@ -401,11 +425,11 @@ OUTER_LOOP: // Метка для выхода из всех циклов
 						fmt.Printf("Ошибка при получении ссылки на видео: %v\n", err)
 					}
 					if videoURL != "" {
-						videotasks <- vk.PhotoTask{
+						videotasks <- downloader.PhotoTask{
 							URL:        videoURL,
 							AlbumTitle: albumTitle,
 							ItemType:   attachment.Video.Type,
-							Filename: vk.FormatPhotoFilename(vk.PhotoItem{
+							Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 								ID:      fmt.Sprint(attachment.Video.ID),
 								OwnerID: fmt.Sprint(attachment.Video.OwnerID),
 								Date:    attachment.Video.Date,
@@ -418,91 +442,110 @@ OUTER_LOOP: // Метка для выхода из всех циклов
 			}
 		}
 
-		if offset > photos.Response.Count {
+		//старый обработчки для стены
+		if offset > resp.Response.Count {
 			//fmt.Printf("Закончили:  %d count %d\n", len(photos.Response.Items), photos.Response.Count)
 			break
 		}
 		offset += count
-		//fmt.Printf("%s - Изменен offset на %d, количество Items %d, count = %d\n", albumTitle, offset, len(photos.Response.Items), photos.Response.Count)
+
+		//новый обработчки для стены
+		// fmt.Printf("== Обрабатываем startFrom=%d , count=%d, items=%d ==\n", startFrom, count, len(resp.Response.Items))
+		// switch {
+		// case len(resp.Response.Items) < count:
+		// 	// короткая страница — это конец ленты
+		// 	break OUTER_LOOP
+		// default:
+		// 	startFrom += count
+		// }
 	}
 	return nil
 }
 
-func fetchChanel(client *vk.Client, params vk.ChanelsGetHistoryParams, phototasks chan<- vk.PhotoTask, videotasks chan<- vk.PhotoTask, stats *vk.DownloadStats) error {
-	offset := 0
-	count := 100
-	cmid := 1
+func fetchChanel(client *client.Client, params contract.RqChannelsGetHistory, phototasks chan<- downloader.PhotoTask, videotasks chan<- downloader.PhotoTask, stats *downloader.DownloadStats) error {
+	offset := -1
+	count := 30
+	var lm int
+	var albumTitle string
 
-	resp, err := client.ChanelsGetById(vk.ChanelsGetByIdParams{
-		ChannelIds: params.ChannelId,
+	byID, err := client.ChannelsGetByID(contract.RqChannelsGetByID{
+		ChannelIDs: params.ChannelID,
 	})
+	//fmt.Printf("%v", byID)
 	if err != nil {
-		return err
+		return fmt.Errorf("getById: %s", err.Error())
 	}
-	// Если нет элементов — выходим
-	if len(resp.Response.Items) == 0 {
-		return fmt.Errorf("Не смогли найти канал с id: %s\n %s", params.ChannelId, fmt.Sprint(resp))
+	for _, it := range byID.Response.Items {
+		fmt.Printf("== канал %q (id %d) ==\n", it.Channel.Title, it.Channel.ChannelID)
+		fmt.Printf("== Последнее сообщение cmid=%d ==\n", it.LastMessage.Cmid)
+		lm = it.LastMessage.Cmid
+		albumTitle = it.Channel.Title
 	}
-	albumTitle := resp.Response.Items[0].Chanel.Title
 	if albumTitle == "" {
-		return fmt.Errorf("Не смогли получить название канал с id: %s\n", params.ChannelId)
+		return fmt.Errorf("Не смогли получить название канал с id: %s\n", params.ChannelID)
 	}
-	albumTitle = vk.SanitizeFilename(albumTitle)
+	albumTitle = utils.SanitizeFilename(albumTitle)
+
+	time.Sleep(500 * time.Millisecond) // не долбим API подряд
 
 	var videoRateLimiter = time.NewTicker(333 * time.Millisecond)
 
 	// в цикле:
-
+	var prevLm int
+OUTER_LOOP:
 	for {
-		params.Offset = fmt.Sprintf("%d", offset)
-		params.Count = fmt.Sprintf("%d", count)
-		params.StartCmdId = cmid
+		params.Offset = offset
+		params.Count = count
+		params.StartCmid = lm
 
-		photos, err := client.ChanelsGetHistory(params)
+		resp, err := client.ChannelsGetHistory(params)
 		if err != nil {
 			return err
 		}
 		// Если нет элементов — выходим
-		if len(photos.Response.Items) == 0 {
-			fmt.Printf("Элементов нет или закончились: %d\n", len(photos.Response.Items))
+		if len(resp.Response.Items) == 0 {
+			fmt.Printf("Элементов нет или закончились: %d\n", len(resp.Response.Items))
 			break
 		}
 
 		//Создает задачи для загрузчика
-
-		for _, item := range photos.Response.Items {
+		prevLm = lm
+		for _, item := range resp.Response.Items {
+			lm = item.Cmid
 			for _, attachment := range item.Attachments {
 				if attachment.Photo.OrigPhoto.URL != "" {
 					// обработали фото — отправили
-					phototasks <- vk.PhotoTask{
+					phototasks <- downloader.PhotoTask{
 						URL:        attachment.Photo.OrigPhoto.URL,
-						AlbumTitle: "Chanel " + albumTitle,
+						AlbumTitle: "Channel " + albumTitle,
 						ItemType:   attachment.Type,
-						Filename: vk.FormatPhotoFilename(vk.PhotoItem{
+						Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 							ID:      fmt.Sprint(attachment.Photo.ID),
 							OwnerID: fmt.Sprint(attachment.Photo.OwnerID),
-							Date:    attachment.Photo.Date,
+							Date:    int64(attachment.Photo.Date),
 							URL:     attachment.Photo.OrigPhoto.URL,
 						}),
 					}
 					atomic.AddInt64(&stats.Created, 1)
-					cmid = item.Cmid
-				} else if attachment.Video.OwnerID != 0 && attachment.Video.ID != 0 {
+					lm = item.Cmid
+				} else if attachment.Type == "video" {
 					<-videoRateLimiter.C
-					videoURL, err := client.GetURLVideo(vk.GetURLVideoParams{
+					videoURL, err := client.GetURLVideo(contract.GetURLVideoParams{
 						Attachmenttype: attachment.Type,
 						Ownerid:        fmt.Sprint(attachment.Video.OwnerID),
 						Videoid:        fmt.Sprint(attachment.Video.ID),
+						TrackCode:      attachment.Video.TrackCode,
+						AccessKey:      attachment.Video.AccessKey,
 					})
 					if err != nil {
 						fmt.Printf("Ошибка при получении ссылки на видео: %v\n", err)
 					}
 					if videoURL != "" {
-						videotasks <- vk.PhotoTask{
+						videotasks <- downloader.PhotoTask{
 							URL:        videoURL,
-							AlbumTitle: "Chanel " + albumTitle,
+							AlbumTitle: "Channel " + albumTitle,
 							ItemType:   attachment.Video.Type,
-							Filename: vk.FormatPhotoFilename(vk.PhotoItem{
+							Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 								ID:      fmt.Sprint(attachment.Video.ID),
 								OwnerID: fmt.Sprint(attachment.Video.OwnerID),
 								Date:    attachment.Video.Date,
@@ -510,18 +553,22 @@ func fetchChanel(client *vk.Client, params vk.ChanelsGetHistoryParams, phototask
 							}),
 						}
 						atomic.AddInt64(&stats.Created, 1)
-						cmid = item.Cmid
+						lm = item.Cmid
 					} else {
 						fmt.Printf("Видео пропущено: нет URL\n")
 					}
 				}
 			}
 		}
-
-		if offset > photos.Response.Count {
-			break
+		fmt.Printf("== Последнее сообщение cmid=%d , count=%d, items=%d ==\n", lm, count, len(resp.Response.Items))
+		switch {
+		case lm == prevLm:
+			// страница вернула только курсорный пост — дальше идти некуда
+			break OUTER_LOOP
+		case len(resp.Response.Items) < count/3:
+			// короткая страница — это конец ленты
+			break OUTER_LOOP
 		}
-		offset += count
 	}
 	return nil
 }

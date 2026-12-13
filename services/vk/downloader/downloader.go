@@ -1,6 +1,7 @@
-package vk
+package downloader
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"io"
@@ -12,13 +13,22 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"go_proj/services/vk/conf"
+	"go_proj/services/vk/utils"
+
+	"golang.org/x/time/rate"
 )
+
+// Глобальный лимитер на сами скачивания: 1 запрос в 2 секунды
+var downloadLimiter = rate.NewLimiter(rate.Every(100*time.Millisecond), 1)
 
 type PhotoTask struct {
 	URL        string
 	AlbumTitle string
 	Filename   string
 	ItemType   string
+	Client     *http.Client
 }
 
 // прогресс
@@ -49,16 +59,18 @@ func (s *DownloadStats) AddActive() {
 
 func StartDownloaders(photoTasks <-chan PhotoTask, videoTasks <-chan PhotoTask, stats *DownloadStats) {
 	var wg sync.WaitGroup
-	// Воркеры для фото (3 штуки)
-	for range PhotoWorkers {
+
+	// Воркеры для фото
+	for range conf.PhotoWorkers {
 		wg.Go(func() {
 			for task := range photoTasks {
 				stats.AddActive()
+
 				var filepathStr string
 				if task.AlbumTitle == "" {
-					filepathStr = filepath.Join(DownloadDir, task.Filename)
+					filepathStr = filepath.Join(conf.DownloadDir, task.Filename)
 				} else {
-					filepathStr = filepath.Join(DownloadDir, task.AlbumTitle, task.Filename)
+					filepathStr = filepath.Join(conf.DownloadDir, task.AlbumTitle, task.Filename)
 				}
 				os.MkdirAll(filepath.Dir(filepathStr), 0755)
 				success, err := DownloadPhoto(task.URL, filepathStr)
@@ -73,15 +85,15 @@ func StartDownloaders(photoTasks <-chan PhotoTask, videoTasks <-chan PhotoTask, 
 	}
 
 	// Воркеры для видео (2 штуки)
-	for range VideoWorkers {
+	for range conf.VideoWorkers {
 		wg.Go(func() {
 			for task := range videoTasks {
 				stats.AddActive()
 				var filepathStr string
 				if task.AlbumTitle == "" {
-					filepathStr = filepath.Join(DownloadDir, task.Filename)
+					filepathStr = filepath.Join(conf.DownloadDir, task.Filename)
 				} else {
-					filepathStr = filepath.Join(DownloadDir, task.AlbumTitle, task.Filename)
+					filepathStr = filepath.Join(conf.DownloadDir, task.AlbumTitle, task.Filename)
 				}
 				os.MkdirAll(filepath.Dir(filepathStr), 0755)
 				success, err := DownloadVKVideo(task.URL, filepathStr)
@@ -99,9 +111,9 @@ func StartDownloaders(photoTasks <-chan PhotoTask, videoTasks <-chan PhotoTask, 
 	wg.Wait()
 }
 
-func DownloadPhoto(url, filepath string) (bool, error) {
+func DownloadPhoto(url string, filepath string) (bool, error) {
 	// 1. Если файл уже есть — проверяем, что он не битый
-	if fileExists(filepath) {
+	if utils.FileExists(filepath) {
 		return true, nil
 		// err := isImageValid(filepath)
 		// if err != nil {
@@ -112,11 +124,28 @@ func DownloadPhoto(url, filepath string) (bool, error) {
 		// }
 	}
 
+	// Ждём разрешения от глобального лимитера ПЕРЕД каждым скачиванием
+	if err := downloadLimiter.Wait(context.Background()); err != nil {
+		return false, fmt.Errorf("limiter error: %v", err)
+	}
+
 	// 2. Скачиваем с тремя повторными попытками
 	var resp *http.Response
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		resp, err = http.Get(url)
+		req, err := http.NewRequest("GET", url, nil)
+		if err != nil {
+			return false, err
+		}
+
+		// Добавляем заголовки, чтобы CDN видел "браузер"
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0")
+		req.Header.Set("Referer", "https://vk.ru/")
+		req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+
+		client := &http.Client{Timeout: 30 * time.Second}
+
+		resp, err = client.Do(req)
 		if err == nil && resp.StatusCode == 200 {
 			break
 		}
@@ -125,10 +154,6 @@ func DownloadPhoto(url, filepath string) (bool, error) {
 		}
 		time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
 	}
-	if err != nil || resp == nil || resp.StatusCode != 200 {
-		return false, fmt.Errorf("ошибка загрузки после 3 попыток: %v", err)
-	}
-	defer resp.Body.Close()
 
 	// 3. Создаём временный файл для атомарной записи
 	tmpPath := filepath + ".tmp"
@@ -164,7 +189,6 @@ func DownloadPhoto(url, filepath string) (bool, error) {
 		return false, fmt.Errorf("ошибка перемещения: %v", err)
 	}
 
-	//atomic.AddInt64(&totalBytes, written)
 	return true, nil
 }
 
@@ -213,7 +237,7 @@ func isImageValid(filepath string) error {
 // }
 
 func DownloadVKVideo(videoURL, outputPath string) (bool, error) {
-	if fileExists(outputPath) {
+	if utils.FileExists(outputPath) {
 		return true, nil
 	}
 	// yt-dlp умеет сам получать свежую ссылку, но мы передадим ему уже готовый URL.
