@@ -1,8 +1,9 @@
-package vk
+package v1
 
 import (
 	"encoding/json"
 	"fmt"
+	"go_proj/services/vk/conf"
 	"io"
 	"log"
 	"net/http"
@@ -29,8 +30,8 @@ type APIError struct {
 func NewClient(token string) *Client {
 	return &Client{
 		AccessToken: token,
-		Version:     ApiVersion,
-		Version2:    ApiVersion2,
+		Version:     conf.ApiVersion,
+		Version2:    conf.ApiVersion2,
 	}
 }
 
@@ -41,7 +42,7 @@ func (c *Client) Call(rqtype string, method string, params url.Values, result in
 	var apiURL string
 	// Добавляем обязательные параметры
 	params.Set("access_token", c.AccessToken)
-	apiURL = "https://api.vk.com/method/" + method + "?"
+	apiURL = "https://api.vk.ru/method/" + method + "?"
 	switch rqtype {
 	case "GET":
 		{
@@ -85,9 +86,9 @@ func (c *Client) Call(rqtype string, method string, params url.Values, result in
 	req.Header.Set("accept-language", "ru,en;q=0.9,en-GB;q=0.8,en-US;q=0.7")
 	req.Header.Set("content-type", "application/x-www-form-urlencoded")
 	req.Header.Set("dnt", "1")
-	req.Header.Set("origin", "https://vk.com")
+	req.Header.Set("origin", "https://vk.ru")
 	req.Header.Set("priority", "u=1, i")
-	req.Header.Set("referer", "https://vk.com/")
+	req.Header.Set("referer", "https://vk.ru/")
 	req.Header.Set("sec-ch-ua", `"Microsoft Edge";v="147", "Not.A/Brand";v="8", "Chromium";v="147"`)
 	req.Header.Set("sec-ch-ua-mobile", "?0")
 	req.Header.Set("sec-ch-ua-platform", `"Windows"`)

@@ -1,4 +1,4 @@
-package vk
+package v1
 
 import (
 	"net/url"

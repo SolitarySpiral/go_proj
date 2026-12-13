@@ -1,4 +1,4 @@
-package vk
+package cli
 
 import (
 	"flag"
@@ -22,8 +22,8 @@ func ParseFlags() *Flags {
 	isChat := flag.Bool("ischat", false, "ownerId указан как чат (true/false)")
 	IsPhotos := flag.Bool("isphotos", false, "собрать и скачать фото из альбомов (true/false)")
 	wall := flag.Bool("wall", false, "собрать и скачать со стены напрямую (true/false)")
-	chanel := flag.Bool("chanel", false, "собрать и скачать вложения чата (true/false)")
-	dateStr := flag.String("date", "2999-01-01", "дата сбора данных (до)")
+	chanel := flag.Bool("channel", false, "собрать и скачать вложения чата (true/false)")
+	dateStr := flag.String("date", "1900-01-01", "дата сбора данных (до)")
 
 	// Парсим флаги
 	flag.Parse()

@@ -1,4 +1,4 @@
-package vk
+package utils
 
 import (
 	"fmt"
@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"go_proj/services/vk/api/v2/contract"
 )
 
 func DateHuman(Unixdate int64) string {
@@ -28,7 +30,7 @@ func getExtensionFromURL(rawURL string) string {
 	return ext
 }
 
-func fileExists(filepath string) bool {
+func FileExists(filepath string) bool {
 	_, err := os.Stat(filepath)
 	return !os.IsNotExist(err)
 }
@@ -54,4 +56,19 @@ func SanitizeFilename(name string) string {
 	// Заменяем все недопустимые символы на "_"
 	re := regexp.MustCompile(`[\\/*?:"<>|]`)
 	return re.ReplaceAllString(name, "_")
+}
+
+func BestPhotoURL(p contract.PhotoItem) string {
+	if p.OrigPhoto.URL != "" {
+		return p.OrigPhoto.URL
+	}
+	var best string
+	var bestArea int
+	for _, s := range p.Sizes {
+		if area := s.Width * s.Height; area > bestArea {
+			bestArea = area
+			best = s.URL
+		}
+	}
+	return best
 }

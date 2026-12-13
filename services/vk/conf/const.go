@@ -1,4 +1,4 @@
-package vk
+package conf
 
 const (
 	//constants

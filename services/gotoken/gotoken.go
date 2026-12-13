@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // VKAuthResponse — структура ответа от oauth.vk.com
@@ -30,7 +32,7 @@ type VKTokenGetter struct {
 func NewVKTokenGetter() *VKTokenGetter {
 	return &VKTokenGetter{
 		Session:    &http.Client{},
-		ConfigFile: "./gotoken/config.json",
+		ConfigFile: "./services/gotoken/config.json",
 		Config:     make(map[string]string),
 	}
 }
@@ -45,7 +47,7 @@ func (v *VKTokenGetter) LoadConfig() {
 }
 
 // saveConfig сохраняет конфиг
-func (v *VKTokenGetter) saveConfig() {
+func (v *VKTokenGetter) SaveConfig() {
 	data, _ := json.MarshalIndent(v.Config, "", "  ")
 	os.WriteFile(v.ConfigFile, data, 0600)
 }
@@ -59,7 +61,7 @@ func (v *VKTokenGetter) loadSecret(key, prompt string) string {
 	var val string
 	fmt.Scanln(&val)
 	v.Config[key] = val
-	v.saveConfig()
+	v.SaveConfig()
 	return val
 }
 
@@ -98,6 +100,15 @@ func (v *VKTokenGetter) auth(login, password string, twoFA bool, code string) (*
 	if err := json.Unmarshal(body, &authResp); err != nil {
 		return nil, err
 	}
+
+	//если новые куки пришли
+	for _, c := range resp.Cookies() {
+		switch c.Name {
+		case "p", "remixsid":
+			v.Config[c.Name] = c.Value
+		}
+	}
+
 	return &authResp, nil
 }
 
@@ -137,7 +148,7 @@ func (v *VKTokenGetter) GetToken() string {
 	if resp.AccessToken != "" {
 		// Сохраняем токен
 		v.Config["token"] = resp.AccessToken
-		v.saveConfig()
+		v.SaveConfig()
 		fmt.Println("Токен получен и сохранён!")
 		return resp.AccessToken
 	}
@@ -171,6 +182,97 @@ func (v *VKTokenGetter) SendTokenToYourself(token string, userID int) {
 	} else {
 		fmt.Println("Токен отправлен в избранное")
 	}
+}
+
+// НОВОЕ
+type VKConfig struct {
+	RemixSID    string `json:"remixsid"`
+	AccessToken string `json:"access_token"`
+	Expires     int64  `json:"expires"`
+	UserID      int64  `json:"user_id"`
+}
+
+func (v *VKTokenGetter) RefreshToken() error {
+	v.LoadConfig()
+	//v.LookAtConfing()
+	data := fmt.Sprintf("version=1&app_id=6287487&access_token=%s", v.Config["temp_token"])
+	req, err := http.NewRequest("POST", "https://login.vk.ru/?act=web_token", strings.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("origin", "https://vk.ru")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+	req.Header.Set("cookie", fmt.Sprintf("p=%s; remixsid=%s; remixage18=1;", v.Config["p"], v.Config["remixsid"]))
+
+	resp, err := v.Session.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+
+	var result struct {
+		Type string `json:"type"`
+		Data struct {
+			AccessToken string `json:"access_token"`
+			Expires     int64  `json:"expires"`
+			UserID      int64  `json:"user_id"`
+		} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &result); err != nil {
+		return err
+	}
+
+	if result.Type != "okay" {
+		return fmt.Errorf("token refresh failed: %s", string(body))
+	}
+
+	//если новые куки пришли
+	for _, c := range resp.Cookies() {
+		switch c.Name {
+		case "p", "remixsid":
+			v.Config[c.Name] = c.Value
+		}
+	}
+
+	v.Config["temp_token"] = result.Data.AccessToken
+	v.Config["expires"] = fmt.Sprint(result.Data.Expires)
+	v.Config["userid"] = fmt.Sprint(result.Data.UserID)
+
+	//v.LookAtConfing()
+	v.SaveConfig()
+
+	// Сохраняем обновлённый конфиг
+	return nil
+}
+
+func (v *VKTokenGetter) ExpiresSoon(cfg map[string]string, marginSec int64) bool {
+	s, ok := cfg["expires"]
+	if !ok {
+		return true
+	}
+	exp, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return true
+	}
+	return time.Now().Unix() > exp-marginSec
+}
+
+func (v *VKTokenGetter) LookAtConfing() {
+	safe := make(map[string]string, len(v.Config))
+	for k, val := range v.Config {
+		safe[k] = val
+	}
+	if tok, ok := safe["access_token"]; ok && len(tok) > 12 {
+		safe["access_token"] = tok[:8] + "...(" + strconv.Itoa(len(tok)) + " символов)"
+	}
+	fmt.Println(safe)
 }
 
 func main() {
