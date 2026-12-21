@@ -9,7 +9,7 @@ const (
 	TkinterUpdTime         = 1
 	DownloadDir            = "D:/go_img/"
 	ChanelSize             = 50000
-	PhotoWorkers           = 5
+	PhotoWorkers           = 200
 	VideoWorkers           = 5
 	VideoRequestsPerSecond = 3
 	ApiVersion             = "5.199"
