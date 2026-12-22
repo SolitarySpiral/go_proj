@@ -99,7 +99,7 @@ func main() {
 				}
 				err := fetchChanel(c, params, phototasks, videotasks, &stats)
 				if err != nil {
-					fmt.Printf("Ошибка  %s\n", err)
+					fmt.Printf("\nОшибка  %s\n", err)
 				}
 			}
 			fmt.Printf("\nЗавершили сбор   %s\n", ownerId)
@@ -145,15 +145,16 @@ OUTER_LOOP: // Метка для выхода из всех циклов
 		params.Count = fmt.Sprintf("%d", count)
 
 		photos, err := client.PhotosGet(params)
-		switch {
-		case err != nil:
-			if err.Error() == "VK API error 200: Access denied" {
-				fmt.Printf("Ошибка при получении фото: %v", err)
+		if err != nil {
+			if strings.Contains(err.Error(), "Access denied") {
+				fmt.Printf("Нет доступа к фото %s: %v\n", params.OwnerID, err)
 				break OUTER_LOOP
 			}
-		case photos.Response.Count == 0:
-			fmt.Printf("Ошибка при получении фото (count= %d)", photos.Response.Count)
-			break OUTER_LOOP
+			return err // любая другая ошибка — не падаем, а выходим с ней
+		}
+		if photos.Response.Count == 0 {
+			fmt.Printf("Фото нет: owner=%s\n", params.OwnerID)
+			break
 		}
 
 		for _, photo := range photos.Response.Items {
@@ -369,7 +370,7 @@ func fetchWall(client *client.Client, params contract.RqWallGet, phototasks chan
 	albumTitle = utils.SanitizeFilename(albumTitle)
 
 	offset := 0
-	count := 10
+	count := 100
 	startFrom := 0
 	var videoRateLimiter = time.NewTicker(time.Second / conf.VideoRequestsPerSecond)
 
@@ -422,7 +423,7 @@ OUTER_LOOP: // Метка для выхода из всех циклов
 						Videoid:        fmt.Sprint(attachment.Video.ID),
 					})
 					if err != nil {
-						fmt.Printf("Ошибка при получении ссылки на видео: %v\n", err)
+						fmt.Printf("\nОшибка при получении ссылки на видео: %v\n", err)
 					}
 					if videoURL != "" {
 						videotasks <- downloader.PhotoTask{
@@ -476,8 +477,7 @@ func fetchChanel(client *client.Client, params contract.RqChannelsGetHistory, ph
 		return fmt.Errorf("getById: %s", err.Error())
 	}
 	for _, it := range byID.Response.Items {
-		fmt.Printf("== канал %q (id %d) ==\n", it.Channel.Title, it.Channel.ChannelID)
-		fmt.Printf("== Последнее сообщение cmid=%d ==\n", it.LastMessage.Cmid)
+		fmt.Printf("\n== канал %q (id %d) Последнее сообщение cmid=%d ==\n", it.Channel.Title, it.Channel.ChannelID, it.LastMessage.Cmid)
 		lm = it.LastMessage.Cmid
 		albumTitle = it.Channel.Title
 	}
@@ -517,7 +517,7 @@ OUTER_LOOP:
 					// обработали фото — отправили
 					phototasks <- downloader.PhotoTask{
 						URL:        attachment.Photo.OrigPhoto.URL,
-						AlbumTitle: "Channel " + albumTitle,
+						AlbumTitle: params.ChannelID + "_" + albumTitle + "_Channel",
 						ItemType:   attachment.Type,
 						Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 							ID:      fmt.Sprint(attachment.Photo.ID),
@@ -543,7 +543,7 @@ OUTER_LOOP:
 					if videoURL != "" {
 						videotasks <- downloader.PhotoTask{
 							URL:        videoURL,
-							AlbumTitle: "Channel " + albumTitle,
+							AlbumTitle: params.ChannelID + "_" + albumTitle + "_Channel",
 							ItemType:   attachment.Video.Type,
 							Filename: utils.FormatPhotoFilename(utils.PhotoItem{
 								ID:      fmt.Sprint(attachment.Video.ID),
@@ -560,7 +560,7 @@ OUTER_LOOP:
 				}
 			}
 		}
-		fmt.Printf("== Последнее сообщение cmid=%d , count=%d, items=%d ==\n", lm, count, len(resp.Response.Items))
+		//fmt.Printf("== Последнее сообщение cmid=%d , count=%d, items=%d ==\n", lm, count, len(resp.Response.Items))
 		switch {
 		case lm == prevLm:
 			// страница вернула только курсорный пост — дальше идти некуда

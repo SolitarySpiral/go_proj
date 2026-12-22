@@ -2,8 +2,8 @@ package downloader
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
-	"image"
 	"io"
 	"net/http"
 	"os"
@@ -20,8 +20,24 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// Глобальный лимитер на сами скачивания: 1 запрос в 2 секунды
-var downloadLimiter = rate.NewLimiter(rate.Every(100*time.Millisecond), 1)
+// Глобальный лимитер на сами скачивания: 200 rps бурст 50
+var downloadLimiter = rate.NewLimiter(200, 50) //rate.NewLimiter(rate.Every(100*time.Millisecond), 1)
+
+// Один общий клиент: HTTP/1.1, keep-alive, без нового handshake на каждый файл
+var downloadClient = &http.Client{
+	Timeout: 120 * time.Second,
+	Transport: &http.Transport{
+		TLSNextProto:        make(map[string]func(string, *tls.Conn) http.RoundTripper), // выключает HTTP/2
+		MaxIdleConnsPerHost: 100,
+		MaxIdleConns:        1000,
+		MaxConnsPerHost:     100,
+		IdleConnTimeout:     90 * time.Second,
+		ForceAttemptHTTP2:   false, // выключает HTTP/2
+	},
+}
+
+var tmpCounter atomic.Int64
+var inProgress sync.Map // filepath -> структура, защита от дублей
 
 type PhotoTask struct {
 	URL        string
@@ -75,7 +91,7 @@ func StartDownloaders(photoTasks <-chan PhotoTask, videoTasks <-chan PhotoTask, 
 				os.MkdirAll(filepath.Dir(filepathStr), 0755)
 				success, err := DownloadPhoto(task.URL, filepathStr)
 				if !success || err != nil {
-					fmt.Printf("\nФото не загружено(%s) Ошибка:%v", task.Filename, err)
+					fmt.Printf("\nФото не загружено(%s) Ошибка:%v\n", task.Filename, err)
 					stats.AddFailed()
 				} else {
 					stats.AddCompleted()
@@ -98,7 +114,7 @@ func StartDownloaders(photoTasks <-chan PhotoTask, videoTasks <-chan PhotoTask, 
 				os.MkdirAll(filepath.Dir(filepathStr), 0755)
 				success, err := DownloadVKVideo(task.URL, filepathStr)
 				if !success || err != nil {
-					fmt.Printf("\nВидео не загружено(%s) Ошибка: %v", task.Filename, err)
+					fmt.Printf("\nВидео не загружено(%s) Ошибка: %v\n", task.Filename, err)
 					stats.AddFailed()
 				} else {
 					stats.AddCompleted()
@@ -112,129 +128,90 @@ func StartDownloaders(photoTasks <-chan PhotoTask, videoTasks <-chan PhotoTask, 
 }
 
 func DownloadPhoto(url string, filepath string) (bool, error) {
-	// 1. Если файл уже есть — проверяем, что он не битый
 	if utils.FileExists(filepath) {
 		return true, nil
-		// err := isImageValid(filepath)
-		// if err != nil {
-		// 	// Файл битый — удаляем и скачиваем заново
-		// 	os.Remove(filepath)
-		// } else {
-		// 	return true, nil
-		// }
 	}
+	// этот же файл уже качает другой воркер — не дублируем
+	if _, busy := inProgress.LoadOrStore(filepath, struct{}{}); busy {
+		return true, nil
+	}
+	defer inProgress.Delete(filepath)
 
-	// Ждём разрешения от глобального лимитера ПЕРЕД каждым скачиванием
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * time.Second)
+		}
+		ok, err := downloadOnce(url, filepath)
+		if ok {
+			return true, nil
+		}
+		lastErr = err
+	}
+	return false, lastErr
+}
+
+func downloadOnce(url, filepath string) (bool, error) {
 	if err := downloadLimiter.Wait(context.Background()); err != nil {
 		return false, fmt.Errorf("limiter error: %v", err)
 	}
 
-	// 2. Скачиваем с тремя повторными попытками
-	var resp *http.Response
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		req, err := http.NewRequest("GET", url, nil)
-		if err != nil {
-			return false, err
-		}
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0")
+	req.Header.Set("Referer", "https://vk.ru/")
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
 
-		// Добавляем заголовки, чтобы CDN видел "браузер"
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0")
-		req.Header.Set("Referer", "https://vk.ru/")
-		req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+	resp, err := downloadClient.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("запрос: %v", err)
+	}
+	defer resp.Body.Close()
 
-		client := &http.Client{Timeout: 30 * time.Second}
-
-		resp, err = client.Do(req)
-		if err == nil && resp.StatusCode == 200 {
-			break
-		}
-		if resp != nil {
-			resp.Body.Close()
-		}
-		time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+	if resp.StatusCode == 404 || resp.StatusCode == 410 {
+		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	// 3. Создаём временный файл для атомарной записи
-	tmpPath := filepath + ".tmp"
+	if resp.StatusCode != 200 {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) // сливаем, чтобы соединение вернулось в пул
+		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	tmpPath := fmt.Sprintf("%s.%d.tmp", filepath, tmpCounter.Add(1))
 	out, err := os.Create(tmpPath)
 	if err != nil {
 		return false, fmt.Errorf("ошибка создания tmp файла: %v", err)
 	}
 
-	// 4. Копируем с проверкой размера
-	written, err := io.Copy(out, resp.Body)
-	out.Close()
-	if err != nil {
+	written, copyErr := io.Copy(out, resp.Body)
+	out.Close() // закрываем всегда, даже при ошибке копирования
+	if copyErr != nil {
 		os.Remove(tmpPath)
-		return false, fmt.Errorf("ошибка копирования: %v", err)
+		return false, fmt.Errorf("ошибка копирования: %v", copyErr)
 	}
-
-	// 5. Проверяем, что скачалось хоть что-то
 	if written == 0 {
 		os.Remove(tmpPath)
 		return false, fmt.Errorf("скачано 0 байт")
 	}
 
-	// 6. Проверяем, что это валидное изображение
-	// err = isImageValid(tmpPath)
-	// if err != nil {
-	// 	os.Remove(tmpPath)
-	// 	return false, fmt.Errorf("файл повреждён или не изображение: %v", err)
-	// }
-
-	// 7. Перемещаем временный файл на место
-	if err := os.Rename(tmpPath, filepath); err != nil {
-		os.Remove(tmpPath)
-		return false, fmt.Errorf("ошибка перемещения: %v", err)
+	// ренейм с ретраями: антивирус/индексатор на Windows держит файл недолго
+	var renameErr error
+	for i := 0; i < 5; i++ {
+		renameErr = os.Rename(tmpPath, filepath)
+		if renameErr == nil {
+			return true, nil
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-
-	return true, nil
+	os.Remove(tmpPath)
+	// если пока ретраились, файл уже скачал другой воркер — считаем успехом
+	if utils.FileExists(filepath) {
+		return true, nil
+	}
+	return false, fmt.Errorf("ошибка перемещения: %v", renameErr)
 }
-
-func isImageValid(filepath string) error {
-	f, err := os.Open(filepath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	// Пробуем декодировать заголовок (без загрузки всей картинки)
-	_, _, err = image.DecodeConfig(f)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-// func DownloadPhoto(url, filepath string) (bool, error) {
-
-// 	// Проверяем, существует ли файл
-// 	if fileExists(filepath) {
-// 		//fmt.Printf("Файл уже существует: %s\n", filepath)
-// 		return true, nil
-// 	}
-// 	//получаем файл
-// 	resp, err := http.Get(url)
-// 	if err != nil {
-// 		return false, fmt.Errorf("Ошибка загрузки %s: %v\n", url, err)
-// 	}
-// 	defer resp.Body.Close()
-// 	var totalBytes int64
-// 	atomic.AddInt64(&totalBytes, resp.ContentLength)
-
-// 	out, err := os.Create(filepath)
-// 	if err != nil {
-// 		return false, fmt.Errorf("Ошибка создания файла %s: %v\n", filepath, err)
-// 	}
-// 	defer out.Close()
-
-// 	_, err = io.Copy(out, resp.Body)
-// 	if err != nil {
-// 		fmt.Printf("Ошибка записи файла %s: %v\n", filepath, err)
-// 	}
-// 	return true, nil
-// }
 
 func DownloadVKVideo(videoURL, outputPath string) (bool, error) {
 	if utils.FileExists(outputPath) {
@@ -243,7 +220,7 @@ func DownloadVKVideo(videoURL, outputPath string) (bool, error) {
 	// yt-dlp умеет сам получать свежую ссылку, но мы передадим ему уже готовый URL.
 	// Ключевое: нужно добавить заголовок Referer, чтобы сервер пустил.
 	if strings.Contains(videoURL, "youtube.com") || strings.Contains(videoURL, "youtu.be") {
-		return false, fmt.Errorf("Пропущено YouTube-видео: %s\n", videoURL)
+		return false, fmt.Errorf("Пропущено YouTube-видео: %s", videoURL)
 	}
 	cmd := exec.Command("yt-dlp",
 		"-o", outputPath, // путь и имя файла

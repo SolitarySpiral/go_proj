@@ -54,7 +54,7 @@ func FormatPhotoFilename(photoItem PhotoItem) string {
 
 func SanitizeFilename(name string) string {
 	// Заменяем все недопустимые символы на "_"
-	re := regexp.MustCompile(`[\\/*?:"<>|]`)
+	re := regexp.MustCompile(`[\\/*?:"<>|©®]`)
 	return re.ReplaceAllString(name, "_")
 }
 
